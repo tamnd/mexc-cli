@@ -2,82 +2,76 @@ package mexc
 
 import (
 	"context"
-	"net/url"
 	"strings"
 
 	"github.com/tamnd/any-cli/kit"
 	"github.com/tamnd/any-cli/kit/errs"
 )
 
-// domain.go exposes mexc as a kit Domain: a driver that a multi-domain
-// host (ant) enables with a single blank import,
+// domain.go exposes MEXC public market data as a kit Domain: a driver that a
+// multi-domain host (ant) enables with a single blank import,
 //
 //	import _ "github.com/tamnd/mexc-cli/mexc"
 //
-// exactly as a database/sql program enables a driver with `import _
-// "github.com/lib/pq"`. The init below registers it; the host then dereferences
-// mexc:// URIs by routing to the operations Register installs. The same
-// Domain also builds the standalone mexc binary (see cli.NewApp), so the
-// binary and a host share one source of truth.
-//
-// This is the scaffold's starting point: one resource type, "page", served by a
-// resolver op and a list op. Add your real types here as you model the site.
+// The init below registers it; the host then dereferences mexc:// URIs by
+// routing to the operations Register installs. The same Domain also builds the
+// standalone mexc binary (see cli.NewApp), so the binary and a host share
+// one source of truth.
 func init() { kit.Register(Domain{}) }
 
-// Domain is the mexc driver. It carries no state; the per-run client is
+// Domain is the MEXC driver. It carries no state; the per-run client is
 // built by the factory Register hands kit.
 type Domain struct{}
 
-// Info describes the scheme, the hostnames a pasted link is matched against, and
-// the identity reused for the binary's help and version.
+// Info describes the scheme, the hostnames a pasted link is matched against,
+// and the identity reused for the binary's help and version.
 func (Domain) Info() kit.DomainInfo {
 	return kit.DomainInfo{
 		Scheme: "mexc",
 		Hosts:  []string{Host},
 		Identity: kit.Identity{
 			Binary: "mexc",
-			Short:  "A command line for mexc.",
-			Long: `A command line for mexc.
+			Short:  "A command line for MEXC public market data.",
+			Long: `A command line for MEXC public market data.
 
-mexc reads public mexc data over plain HTTPS, shapes it into
-clean records, and prints output that pipes into the rest of your tools. No API
-key, nothing to run alongside it.`,
-			Site: Host,
+mexc reads public MEXC API data over plain HTTPS, shapes it into
+clean records, and prints output that pipes into the rest of your tools.
+No API key required for market data.`,
+			Site: "www.mexc.com",
 			Repo: "https://github.com/tamnd/mexc-cli",
 		},
 	}
 }
 
-// Register installs the client factory and every operation onto app. A resolver
-// op (Single) names its own record type and answers `ant get`; a List op
-// enumerates a parent resource's members and answers `ant ls`.
+// Register installs the client factory and every operation onto app.
 func (Domain) Register(app *kit.App) {
 	app.SetClient(newClient)
 
-	// Resolver op: one record per id, the home of `mexc page` and
-	// `ant get mexc://page/<id>`.
-	kit.Handle(app, kit.OpMeta{Name: "page", Group: "read", Single: true,
-		Summary: "Fetch a page by path or URL", URIType: "page", Resolver: true,
-		Args: []kit.Arg{{Name: "ref", Help: "page path or URL"}}}, getPage)
+	kit.Handle(app, kit.OpMeta{
+		Name: "ticker", Group: "market", Single: true,
+		Summary: "24-hour rolling stats for a symbol", URIType: "symbol", Resolver: true,
+		Args: []kit.Arg{{Name: "symbol", Help: "trading pair e.g. BTCUSDT"}},
+	}, getTicker)
 
-	// List op: members of a page, the home of `mexc links` and `ant ls`.
-	// It emits page stubs, so every listed member is itself an addressable
-	// mexc://page/ URI a host can follow.
-	kit.Handle(app, kit.OpMeta{Name: "links", Group: "read", List: true,
-		Summary: "List the pages a page links to", URIType: "page",
-		Args: []kit.Arg{{Name: "ref", Help: "page path or URL"}}}, listLinks)
+	kit.Handle(app, kit.OpMeta{
+		Name: "klines", Group: "market", List: true,
+		Summary: "Candlestick bars for a symbol", URIType: "symbol",
+		Args: []kit.Arg{{Name: "symbol", Help: "trading pair e.g. BTCUSDT"}},
+	}, getKlines)
 
-	// Search op: a free-text query, the home of `mexc search` and the
-	// search box a host (ant) shows for this domain. A top-level op named "search"
-	// is exactly what kit.Host.Searchable looks for. Like links it emits page
-	// stubs, so a host can follow any hit to its own mexc://page/ URI.
-	kit.Handle(app, kit.OpMeta{Name: "search", Group: "read",
-		Summary: "Search mexc",
-		Args:    []kit.Arg{{Name: "query", Help: "search query"}}}, searchPages)
+	kit.Handle(app, kit.OpMeta{
+		Name: "depth", Group: "market", List: true,
+		Summary: "Order book for a symbol", URIType: "symbol",
+		Args: []kit.Arg{{Name: "symbol", Help: "trading pair e.g. BTCUSDT"}},
+	}, getDepth)
+
+	kit.Handle(app, kit.OpMeta{
+		Name: "symbols", Group: "market", List: true,
+		Summary: "Trading pairs listed on MEXC", URIType: "symbol",
+	}, getSymbols)
 }
 
-// newClient builds the client from the host-resolved config, so a host and the
-// standalone binary pace and identify themselves the same way.
+// newClient builds the client from the host-resolved config.
 func newClient(_ context.Context, cfg kit.Config) (any, error) {
 	c := NewClient()
 	if cfg.UserAgent != "" {
@@ -96,105 +90,147 @@ func newClient(_ context.Context, cfg kit.Config) (any, error) {
 }
 
 // --- inputs ---
-//
-// Each handler takes a typed input struct. kit fills the fields from the tags:
-// kit:"arg" is a positional argument, kit:"flag,inherit" binds the framework's
-// shared flag of the same name, and kit:"inject" receives the client newClient
-// builds.
 
-type pageRef struct {
-	Ref    string  `kit:"arg" help:"page path or URL"`
+type tickerInput struct {
+	Symbol string  `kit:"arg" help:"trading pair e.g. BTCUSDT"`
 	Client *Client `kit:"inject"`
 }
 
-type listRef struct {
-	Ref    string  `kit:"arg" help:"page path or URL"`
-	Limit  int     `kit:"flag,inherit" help:"max results"`
+type klinesInput struct {
+	Symbol   string  `kit:"arg" help:"trading pair e.g. BTCUSDT"`
+	Interval string  `kit:"flag" help:"1m|5m|15m|30m|60m|4h|1d|1w|1M" default:"1d"`
+	Limit    int     `kit:"flag,inherit" help:"max candles" default:"30"`
+	Client   *Client `kit:"inject"`
+}
+
+type depthInput struct {
+	Symbol string  `kit:"arg" help:"trading pair e.g. BTCUSDT"`
+	Depth  int     `kit:"flag" help:"order book depth (levels per side)" default:"10"`
 	Client *Client `kit:"inject"`
 }
 
-type searchRef struct {
-	Query  string  `kit:"arg" help:"search query"`
-	Limit  int     `kit:"flag,inherit" help:"max results"`
+type symbolsInput struct {
+	Limit  int     `kit:"flag,inherit" help:"max results" default:"20"`
+	Quote  string  `kit:"flag" help:"filter by quote asset e.g. USDT"`
+	Status string  `kit:"flag" help:"filter by status" default:"TRADING"`
 	Client *Client `kit:"inject"`
 }
 
 // --- handlers ---
 
-func getPage(ctx context.Context, in pageRef, emit func(*Page) error) error {
-	p, err := in.Client.GetPage(ctx, pagePath(in.Ref))
+func getTicker(ctx context.Context, in tickerInput, emit func(*Ticker) error) error {
+	t, err := in.Client.GetTicker(ctx, strings.ToUpper(strings.TrimSpace(in.Symbol)))
 	if err != nil {
 		return mapErr(err)
 	}
-	return emit(p)
+	return emit(t)
 }
 
-func listLinks(ctx context.Context, in listRef, emit func(*Page) error) error {
-	pages, err := in.Client.PageLinks(ctx, pagePath(in.Ref), in.Limit)
+func getKlines(ctx context.Context, in klinesInput, emit func(*Kline) error) error {
+	interval := in.Interval
+	if interval == "" {
+		interval = "1d"
+	}
+	limit := in.Limit
+	if limit <= 0 {
+		limit = 30
+	}
+	klines, err := in.Client.GetKlines(ctx, strings.ToUpper(strings.TrimSpace(in.Symbol)), interval, limit)
 	if err != nil {
 		return mapErr(err)
 	}
-	for _, p := range pages {
-		if err := emit(p); err != nil {
+	for _, k := range klines {
+		if err := emit(k); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func searchPages(ctx context.Context, in searchRef, emit func(*Page) error) error {
-	pages, err := in.Client.Search(ctx, in.Query, in.Limit)
+func getDepth(ctx context.Context, in depthInput, emit func(*Order) error) error {
+	limit := in.Depth
+	if limit <= 0 {
+		limit = 10
+	}
+	orders, err := in.Client.GetDepth(ctx, strings.ToUpper(strings.TrimSpace(in.Symbol)), limit)
 	if err != nil {
 		return mapErr(err)
 	}
-	for _, p := range pages {
-		if err := emit(p); err != nil {
+	for _, o := range orders {
+		if err := emit(o); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// --- Resolver: the URI-native string functions, pure and network-free ---
+func getSymbols(ctx context.Context, in symbolsInput, emit func(*Symbol) error) error {
+	limit := in.Limit
+	if limit <= 0 {
+		limit = 20
+	}
+	status := in.Status
+	if status == "" {
+		status = "TRADING"
+	}
+	syms, err := in.Client.GetSymbols(ctx, in.Quote, status, limit)
+	if err != nil {
+		return mapErr(err)
+	}
+	for _, s := range syms {
+		if err := emit(s); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
-// Classify turns any accepted input — a bare path or a full mexc.com URL —
-// into the canonical (type, id), so `ant resolve` and `ant url` touch no network.
+// --- Resolver: URI-native string functions, pure and network-free ---
+
+// Classify turns any accepted input into the canonical (type, id).
 func (Domain) Classify(input string) (uriType, id string, err error) {
-	id = pagePath(input)
+	input = strings.TrimSpace(input)
+	if input == "" {
+		return "", "", errs.Usage("empty mexc reference")
+	}
+	if strings.HasPrefix(input, "http://") || strings.HasPrefix(input, "https://") {
+		// Extract symbol from trade URL path, e.g. https://www.mexc.com/exchange/BTC_USDT
+		parts := strings.Split(strings.TrimRight(input, "/"), "/")
+		last := parts[len(parts)-1]
+		id = strings.ToUpper(strings.ReplaceAll(last, "_", ""))
+	} else {
+		id = strings.ToUpper(strings.ReplaceAll(input, "_", ""))
+	}
 	if id == "" {
 		return "", "", errs.Usage("unrecognized mexc reference: %q", input)
 	}
-	return "page", id, nil
+	return "symbol", id, nil
 }
 
 // Locate is the inverse: the live https URL for a (type, id).
 func (Domain) Locate(uriType, id string) (string, error) {
-	if uriType != "page" {
+	if uriType != "symbol" {
 		return "", errs.Usage("mexc has no resource type %q", uriType)
 	}
-	return BaseURL + "/" + strings.Trim(id, "/"), nil
+	return "https://www.mexc.com/exchange/" + tradeSlug(id), nil
 }
 
-// --- helpers ---
-
-// pagePath turns any accepted input into the canonical page id: the path of a
-// full URL on this host, or a bare path with its slashes trimmed.
-func pagePath(input string) string {
-	input = strings.TrimSpace(input)
-	if u, err := url.Parse(input); err == nil && (u.Scheme == "http" || u.Scheme == "https") {
-		return strings.Trim(u.Path, "/")
+// tradeSlug converts a symbol like BTCUSDT into BTC_USDT for use in trade URLs.
+func tradeSlug(symbol string) string {
+	quotes := []string{"USDT", "USDC", "BUSD", "BTC", "ETH", "BNB", "DAI", "TRX", "XRP"}
+	for _, q := range quotes {
+		if strings.HasSuffix(symbol, q) {
+			base := symbol[:len(symbol)-len(q)]
+			if base != "" {
+				return base + "_" + q
+			}
+		}
 	}
-	return strings.Trim(input, "/")
+	return symbol
 }
 
 // mapErr converts a library error into the kit error kind that carries the right
-// exit code, so a host renders the same outcomes the standalone binary does. As
-// you add sentinel errors to the library, map them here, for example:
-//
-//	case errors.Is(err, ErrNotFound):
-//		return errs.NotFound("%s", err.Error())
-//	case errors.Is(err, ErrRateLimited):
-//		return errs.RateLimited("%s", err.Error())
+// exit code.
 func mapErr(err error) error {
 	return err
 }
