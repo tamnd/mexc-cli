@@ -25,9 +25,10 @@ func TestDomainInfo(t *testing.T) {
 
 func TestClassify(t *testing.T) {
 	cases := []struct{ in, typ, id string }{
-		{"wiki/Go", "page", "wiki/Go"},
-		{"/about/", "page", "about"},
-		{"https://" + Host + "/team/contact", "page", "team/contact"},
+		{"BTCUSDT", "symbol", "BTCUSDT"},
+		{"btcusdt", "symbol", "BTCUSDT"},
+		{"BTC_USDT", "symbol", "BTCUSDT"},
+		{"https://www.mexc.com/exchange/BTC_USDT", "symbol", "BTCUSDT"},
 	}
 	for _, tc := range cases {
 		typ, id, err := Domain{}.Classify(tc.in)
@@ -39,42 +40,38 @@ func TestClassify(t *testing.T) {
 }
 
 func TestLocate(t *testing.T) {
-	got, err := Domain{}.Locate("page", "wiki/Go")
-	want := "https://" + Host + "/wiki/Go"
+	got, err := Domain{}.Locate("symbol", "BTCUSDT")
+	want := "https://www.mexc.com/exchange/BTC_USDT"
 	if err != nil || got != want {
 		t.Errorf("Locate = (%q, %v), want (%q, nil)", got, err, want)
 	}
 }
 
-// TestHostWiring mounts the driver in a kit Host (the runtime ant drives) and
-// checks the round trip: a record mints to its URI, its body is readable, and a
-// bare id resolves back to the same URI. The init in domain.go registers the
-// domain, so kit.Open finds it.
+func TestLocateUnknownType(t *testing.T) {
+	_, err := Domain{}.Locate("unknown", "BTCUSDT")
+	if err == nil {
+		t.Error("expected error for unknown resource type, got nil")
+	}
+}
+
+// TestHostWiring mounts the driver in a kit Host and checks the round trip.
 func TestHostWiring(t *testing.T) {
 	h, err := kit.Open()
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	p := &Page{ID: "wiki/Go", URL: "https://" + Host + "/wiki/Go", Title: "Go", Body: "Go is a language."}
-	u, err := h.Mint(p)
+	tk := &Ticker{Symbol: "BTCUSDT", Last: "63800.07", High: "64000", Low: "63000"}
+	u, err := h.Mint(tk)
 	if err != nil {
 		t.Fatalf("Mint: %v", err)
 	}
-	if want := "mexc://page/wiki/Go"; u.String() != want {
+	if want := "mexc://symbol/BTCUSDT"; u.String() != want {
 		t.Errorf("Mint = %q, want %q", u.String(), want)
 	}
 
-	if body, ok := h.Body(p); !ok || body == "" {
-		t.Errorf("Body = (%q, %v), want non-empty", body, ok)
-	}
-
-	if !h.Searchable("mexc") {
-		t.Error("Searchable = false, want true (the domain registers a search op)")
-	}
-
-	got, err := h.ResolveOn("mexc", "about")
-	if err != nil || got.String() != "mexc://page/about" {
-		t.Errorf("ResolveOn = (%q, %v), want mexc://page/about", got.String(), err)
+	got, err := h.ResolveOn("mexc", "ETHUSDT")
+	if err != nil || got.String() != "mexc://symbol/ETHUSDT" {
+		t.Errorf("ResolveOn = (%q, %v), want mexc://symbol/ETHUSDT", got.String(), err)
 	}
 }
